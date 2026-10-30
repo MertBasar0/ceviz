@@ -39,7 +39,7 @@ STATE_DIR = Path(os.environ.get("WATCH_CEVIZ_STATE_DIR", str(Path.home() / ".ope
 JOBS_STATE_PATH = STATE_DIR / "jobs.json"
 MAX_PERSISTED_JOBS = 50
 
-from openclaw_client import OpenClawClient, OpenClawUnavailable, TaskResult
+from openclaw_client import OpenClawClient, OpenClawUnavailable, TaskResult, redact_secrets
 from job_outcome import normalize_job_outcome
 from push_notifier import PushNotifier
 from stt import WatchSTT
@@ -94,6 +94,7 @@ USER_COPY = {
         "backend_restart_summary": "Ceviz restarted; the job's result is unconfirmed. Check before retrying.",
         "result_unconfirmed": "The result could not be confirmed. Check on iPhone before retrying.",
         "check_before_retry": "Check the job in OpenClaw before sending it again to avoid repeating an action.",
+        "fix_gateway": "Fix the OpenClaw Gateway on the computer, then send the command again.",
         "openclaw_started": "OpenClaw started processing the command.",
         "openclaw_started_no_transcript": "OpenClaw started, but no transcript was produced. The iPhone report will show the error and a retry suggestion.",
         "openclaw_waiting": "OpenClaw started processing; waiting for the result.",
@@ -144,6 +145,7 @@ USER_COPY = {
         "backend_restart_summary": "Ceviz yeniden başlatıldı; sonuç doğrulanamadı. Yeniden denemeden önce kontrol et.",
         "result_unconfirmed": "Sonuç doğrulanamadı. Yeniden denemeden önce iPhone'da kontrol et.",
         "check_before_retry": "Aynı işlemi tekrarlamamak için komutu yeniden göndermeden önce OpenClaw'da işin durumunu kontrol et.",
+        "fix_gateway": "Bilgisayarda OpenClaw Gateway'i düzelt, sonra komutu yeniden gönder.",
         "openclaw_started": "OpenClaw çağrısı başlatıldı.",
         "openclaw_started_no_transcript": "OpenClaw çağrısı başlatıldı ancak transkript üretilemedi. Telefonda hata notu ve yeniden deneme önerisi gösterilecek.",
         "openclaw_waiting": "OpenClaw çağrısı başlatıldı, sonuç bekleniyor.",
@@ -927,6 +929,9 @@ def _sync_job_status_impl(job: dict, now: float) -> None:
         locale=job.get("locale", ""),
     )
     mark_result_unconfirmed(job, detail, summary=summary)
+    if openclaw_client.gateway_unavailable(invocation["log_path"]):
+        # Nothing ran, so there is no earlier attempt to check before sending it again.
+        job.update(next_action=user_copy(job, "fix_gateway"), outcome="blocked")
 
 
 def apply_task_result(job: dict, result: TaskResult) -> None:
@@ -1081,6 +1086,34 @@ def build_continuation_context(prev_job: dict, *, approved_suggestion: bool, cho
     )
 
 
+# A router may run a turn on another model. OpenClaw gives that model its own session, so it
+# cannot see the conversation; these bound what the prompt carries for it.
+RECENT_CONTEXT_WINDOW_SECONDS = 2 * 3600
+RECENT_CONTEXT_JOBS = 5
+RECENT_CONTEXT_REPORT_CHARS = 1500
+
+
+@serialized_jobs
+def recent_conversation_context(now: float | None = None) -> str:
+    """The latest finished commands, oldest first; only the newest carries its report."""
+    now = time.time() if now is None else now
+    finished = sorted(
+        (job for job in jobs_db.values()
+         if job.get("status") in {"completed", "failed"}
+         and now - job.get("created_at", 0) <= RECENT_CONTEXT_WINDOW_SECONDS),
+        key=lambda job: job.get("created_at", 0),
+    )[-RECENT_CONTEXT_JOBS:]
+    lines = []
+    for job in finished:
+        minutes = max(0, int((now - job.get("created_at", now)) // 60))
+        said = trim_watch_text(job.get("transcript") or job.get("name") or "", 300)
+        answer = trim_watch_text(job.get("watch_summary") or "", 220)
+        if job is finished[-1]:
+            answer = (job.get("phone_report") or answer)[:RECENT_CONTEXT_REPORT_CHARS].strip()
+        lines.append(f"- {minutes} dk önce, kullanıcı: {said}\n  sen: {answer}")
+    return redact_secrets("\n".join(lines))
+
+
 def create_openclaw_job(
     *,
     transcript: str,
@@ -1115,6 +1148,7 @@ def create_openclaw_job(
         invocation_payload["_continuation_context"] = build_continuation_context(
             continue_job, approved_suggestion=approved_suggestion, chosen_option=chosen_option
         )
+    invocation_payload["_recent_context"] = recent_conversation_context()
     new_job_id = f"job-{uuid.uuid4().hex[:8]}"
     try:
         invocation = openclaw_client.invoke_watch_command(invocation_payload)

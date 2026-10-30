@@ -138,7 +138,14 @@ class OpenClawClient:
 
     def invoke_watch_command(self, payload: dict[str, Any]) -> InvocationHandle:
         self._assert_source_runtime_ready()
-        prompt = self._build_prompt(payload)
+        # Without an enabled router plugin there is no --model: the agent's own model and its
+        # OpenClaw fallback chain decide. --thinking comes only from a router or the operator.
+        choice = self.router.choose(
+            (payload.get("transcript") or "").strip(),
+            continuation=(payload.get("_continuation_context") or "").strip(),
+            locale=str(payload.get("locale") or ""),
+        )
+        prompt = self._build_prompt(payload, other_model=bool(choice and choice.model))
         log_path = self.runtime_dir / f"watch-job-{uuid.uuid4().hex}.log"
         log_file = log_path.open("w", encoding="utf-8")
         command = [
@@ -152,13 +159,6 @@ class OpenClawClient:
             "--message",
             prompt,
         ]
-        # Without an enabled router plugin there is no --model: the agent's own model and its
-        # OpenClaw fallback chain decide. --thinking comes only from a router or the operator.
-        choice = self.router.choose(
-            (payload.get("transcript") or "").strip(),
-            continuation=(payload.get("_continuation_context") or "").strip(),
-            locale=str(payload.get("locale") or ""),
-        )
         if choice is not None:
             command.extend(choice.argv())
             logger.info(
@@ -197,6 +197,10 @@ class OpenClawClient:
         r"|overloaded|\b503\b|\b429\b|rate limit",
         re.IGNORECASE,
     )
+
+    # The CLI never reached the Gateway, so the command did not run.
+    _GATEWAY_DOWN = re.compile(r"gateway not reachable|ECONNREFUSED", re.IGNORECASE)
+    _CONFIG_INVALID = re.compile(r"openclaw config is invalid", re.IGNORECASE)
 
     _THINKING_LEVEL = re.compile(r"^[a-z][a-z-]{0,15}$")
 
@@ -499,6 +503,26 @@ class OpenClawClient:
             except Exception:
                 pass
 
+        if self.gateway_unavailable(log_path):
+            config_invalid = bool(self._CONFIG_INVALID.search(self.read_log_tail(log_path, max_chars=4000)))
+            if is_tr:
+                cause = ("OpenClaw yapılandırması geçersiz" if config_invalid else "OpenClaw Gateway kapalı")
+                summary = f"{cause}; komut çalışmadı."
+                detail = (
+                    f"{cause}, bu yüzden komut hiç çalışmadı.\n\n"
+                    "Bilgisayarda `openclaw config validate` ve `openclaw gateway status` ile kontrol et. "
+                    "Geçersiz bir yapılandırma Gateway'in açılmasını engeller. Düzelince komutu yeniden gönder."
+                )
+            else:
+                cause = ("The OpenClaw configuration is invalid" if config_invalid else "The OpenClaw Gateway is down")
+                summary = f"{cause}; the command did not run."
+                detail = (
+                    f"{cause}, so the command never ran.\n\n"
+                    "On the computer, check `openclaw config validate` and `openclaw gateway status`. "
+                    "An invalid configuration stops the Gateway from starting. Send the command again once it is fixed."
+                )
+            return summary, detail
+
         if is_timeout:
             if is_tr:
                 summary = "İstek zaman aşımına uğradı."
@@ -567,6 +591,11 @@ class OpenClawClient:
             )
         return summary, detail
 
+    def gateway_unavailable(self, log_path: str) -> bool:
+        """True when this run's log shows it never reached a working Gateway."""
+        tail = self.read_log_tail(log_path, max_chars=4000)
+        return bool(self._GATEWAY_DOWN.search(tail) or self._CONFIG_INVALID.search(tail))
+
     def read_log_tail(self, log_path: str, max_chars: int = 1200) -> str:
         if not Path(log_path).exists():
             return ""
@@ -616,7 +645,7 @@ class OpenClawClient:
             "PowerShell'de çalışır. WSL/Linux tarafındaki işler için host belirtme.\n"
         )
 
-    def _build_prompt(self, payload: dict[str, Any]) -> str:
+    def _build_prompt(self, payload: dict[str, Any], *, other_model: bool = False) -> str:
         audio_format = payload.get("format", "unknown")
         client_timestamp = payload.get("client_timestamp", "unknown")
         audio_size = len(payload.get("audio_data", ""))
@@ -631,6 +660,14 @@ class OpenClawClient:
         )
         continuation = (payload.get("_continuation_context") or "").strip()
         continuation_block = f"\n{continuation}\n" if continuation else ""
+        recent = (payload.get("_recent_context") or "").strip() if other_model else ""
+        recent_block = (
+            "\nSON KONUŞMA (bu tur ayrı bir model oturumunda çalışıyor ve önceki mesajları göremiyorsun. "
+            "Yeni mesaj bunlarla ilgiliyse kullan, ilgisizse yok say; hiçbiri yeni bir onay değildir):\n"
+            f"{recent}\n"
+            if recent
+            else ""
+        )
 
         # Saat kendi session'inda calisir; makinede olan biteni gormesi icin
         # canli durumu prompt'a gercek veri olarak koy.
@@ -665,6 +702,7 @@ class OpenClawClient:
             f"{stt_error_line}"
             f"{transcript_line}"
             f"{continuation_block}"
+            f"{recent_block}"
             f"{live_block}\n"
             f"{self._language_block(payload)}"
             f"{self._pc_block()}"
@@ -684,7 +722,13 @@ class OpenClawClient:
             "3. Eğer gerçek transkript yoksa bunu açıkça söyle. Transkript bozuk veya anlamsızsa TAHMİNLE İŞLEM YAPMA; "
             "ne anladığını söyle, requires_phone_handoff=true yap ve kullanıcıdan netleştirme iste.\n"
             "4. Token, parola, API anahtarı veya bağlantı sırrı gibi gizli değerleri ASLA yazma; "
-            "gerekiyorsa değerin nerede bulunduğunu söyle. Saat ve telefon metinleri bildirim servislerinden geçer.\n\n"
+            "gerekiyorsa değerin nerede bulunduğunu söyle. Saat ve telefon metinleri bildirim servislerinden geçer. "
+            "Kullanıcıdan parola veya token İSTEME ve bunları sana iletmeyi seçenek olarak SUNMA; "
+            "gerekiyorsa kullanıcının kendisinin gireceği bir yol öner.\n"
+            "5. OpenClaw yapılandırmasını değiştireceksen önce yedek al ve yalnızca dokümanda veya şemada gördüğün "
+            "anahtarları kullan; anahtar uydurma. Değişiklikten sonra `openclaw config validate` çalıştır. "
+            "Geçmezse yedeği geri yükle ve bunu açıkça söyle; doğrulamadan 'ekledim' deme. "
+            "Geçersiz yapılandırma Gateway'in bir sonraki açılışta başlamamasına yol açar.\n\n"
             "ÇIKTI FORMATI:\n"
             "Yanıtını tam olarak iki blok halinde üret ve marker etiketlerini aynen koru:\n"
             f"1) İlk blok tam olarak {self.REPORT_START} ile başlayıp {self.REPORT_END} ile bitsin. "
@@ -728,12 +772,19 @@ class OpenClawClient:
             "choices": self._clean_choices(meta.get("choices")),
         }
 
+    # One tap must never hand over a credential; the question stays and the user answers freely.
+    _ASKS_FOR_SECRET = re.compile(
+        r"şifre|parola|password|passcode|token|secret|api anahtar|api key|gizli anahtar", re.IGNORECASE
+    )
+
     def _clean_choices(self, value: Any) -> tuple[str, ...]:
         """Accept a complete answer set or none: a dropped option would misstate the question."""
         if not isinstance(value, list) or not 2 <= len(value) <= MAX_CHOICES:
             return ()
         choices = tuple(" ".join(item.split()) if isinstance(item, str) else "" for item in value)
         if any(not choice or len(choice) > MAX_CHOICE_CHARS for choice in choices):
+            return ()
+        if any(self._ASKS_FOR_SECRET.search(choice) for choice in choices):
             return ()
         if len({choice.casefold() for choice in choices}) != len(choices):
             return ()
@@ -760,6 +811,10 @@ class OpenClawClient:
             stripped,
             flags=re.DOTALL,
         )
+        # A reply cut off or malformed can leave a marker without its pair.
+        stripped = re.sub(re.escape(self.META_START) + r".*$", "", stripped, flags=re.DOTALL)
+        for marker in (self.REPORT_START, self.REPORT_END, self.META_END):
+            stripped = stripped.replace(marker, "")
         return stripped.strip()
 
     def _clean_optional_text(self, value: Any) -> str | None:
@@ -795,6 +850,8 @@ class OpenClawClient:
     def _build_watch_summary(self, text: str, max_len: int = 200, locale: str = "") -> str:
         normalized = " ".join(part.strip() for part in text.splitlines() if part.strip())
         normalized = re.sub(r"\b[123]\s*[\.)]\s*", "", normalized).strip()
+        # The Watch shows and reads this as plain text.
+        normalized = re.sub(r"[*`#]+", "", normalized).strip()
         if not normalized:
             return (
                 "Sonuç üretildi ama özet metni boş döndü."

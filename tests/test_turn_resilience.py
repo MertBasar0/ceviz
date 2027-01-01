@@ -145,5 +145,36 @@ class EscalatedTurnContextTests(Base):
         self.assertLess(len(context), 3000)
 
 
+class ElapsedTimeTests(unittest.TestCase):
+    def job(self, status: str, elapsed: int) -> dict:
+        return {"id": "job-time", "status": status, "created_at": 1000.0, "elapsed_seconds": elapsed}
+
+    def test_finished_job_keeps_its_duration(self) -> None:
+        for status in ("completed", "failed"):
+            job = self.job(status, 42)
+            with mock.patch.object(main.time, "time", return_value=1000.0 + 5 * 86400):
+                main.sync_job_status(job)
+            self.assertEqual(job["elapsed_seconds"], 42, status)
+
+    def test_running_job_counts_and_stops_at_its_end(self) -> None:
+        process = mock.Mock()
+        process.poll.return_value = None
+        job = self.job("running", 0)
+        job["invocation"] = {"process": process, "log_path": "/nonexistent", "started_at": 1000.0}
+        with mock.patch.object(main.time, "time", return_value=1030.0):
+            main.sync_job_status(job)
+        self.assertEqual(job["elapsed_seconds"], 30)
+
+        def finish(target: dict, _now: float) -> None:
+            target["status"] = "completed"
+
+        with mock.patch.object(main, "_sync_job_status_impl", side_effect=finish), mock.patch.object(main, "save_jobs"):
+            with mock.patch.object(main.time, "time", return_value=1031.0):
+                main.sync_job_status(job)
+            with mock.patch.object(main.time, "time", return_value=9000.0):
+                main.sync_job_status(job)
+        self.assertEqual(job["elapsed_seconds"], 31)
+
+
 if __name__ == "__main__":
     unittest.main()

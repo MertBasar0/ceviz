@@ -863,7 +863,9 @@ def build_job_report(job: dict) -> tuple[str, str]:
 def sync_job_status(job: dict) -> None:
     now = time.time()
     previous_status = job.get("status")
-    job["elapsed_seconds"] = max(0, int(now - job["created_at"]))
+    # A finished job keeps the duration it ended with; only a live one is still counting.
+    if previous_status in {"running", "processing"} or "elapsed_seconds" not in job:
+        job["elapsed_seconds"] = max(0, int(now - job["created_at"]))
     try:
         _sync_job_status_impl(job, now)
     finally:

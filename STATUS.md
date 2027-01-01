@@ -1,6 +1,23 @@
 # Ceviz — yayın durumu ve devir notu
 
-Son güncelleme: **24 Ekim 2026**
+Son güncelleme: **1 Ocak 2027**
+
+## 1 Ocak — Yardımcı 2027.1.1 Beta 1 ve yenilenen dış TestFlight
+
+- **Dış TestFlight:** Build **1798780356** (kaynak `665231f`,
+  [run 53090404416](https://github.com/MertBasar0/ceviz/actions/runs/53090404416)) dış **Beta**
+  grubunda; Apple'dan **VALID**, iç ve dış **IN_BETA_TESTING** olarak okundu. **Bitiş: 1 Nisan
+  2027, 08:16 Türkiye saati; ondan önce yenilenmeli.** Aynı kaynaktan 1792795259 da dışa açık
+  (22 Ocak'a kadar). Beta 6 (1791334823) 5 Ocak'ta doluyor. EN/TR test notları birebir geri
+  okundu. Dış kullanıcılara ilk kez giden özellikler: sesli okuma, cevap düğmeleri, seçilebilir
+  rapor metni, iPhone'da konuşma tanıma.
+- **Apple sözleşmesi:** Güncellenen geliştirici lisans sözleşmesi onaylanmadan App Store Connect
+  API her isteği 403 ile reddediyordu. Onaydan sonra da yanıtlar bir süre açılıp kapandı.
+- **Yardımcı:** Kapalı Gateway ve geçersiz yapılandırma açıkça söyleniyor; başka modele
+  yönlendirilen komut son konuşmayı görüyor; kimlik bilgisi isteyen cevap düğmeleri kaldırılıyor;
+  biten işin süresi artık artmıyor.
+- **Gizlilik sayfası:** iPhone'da konuşma tanıma bölümü ve izni EN/TR olarak yayında.
+- Sürüm notu: `docs/release-notes-helper-2027.1.1-beta.1.md`.
 
 ## 24 Ekim — Yardımcı 2026.10.24 Beta 1: cevap seçenekleri
 

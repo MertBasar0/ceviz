@@ -47,11 +47,11 @@ OpenClaw is installed. If Ceviz is already installed, use the update section
 below; do not reinstall over a working service.
 
 These commands use the versioned helper release
-`ceviz-helper-v2026.10.24-beta.1`, matching the existing TestFlight app
-**2026.6.5 (1791334823)**.
+`ceviz-helper-v2027.1.1-beta.1`, matching the existing TestFlight app
+**2026.6.5 (1798780356)**.
 
 ```bash
-git clone --branch ceviz-helper-v2026.10.24-beta.1 --single-branch https://github.com/MertBasar0/ceviz.git
+git clone --branch ceviz-helper-v2027.1.1-beta.1 --single-branch https://github.com/MertBasar0/ceviz.git
 cd ceviz
 bash deploy/install.sh
 ```
@@ -62,7 +62,7 @@ The installer:
 2. creates a Python virtual environment and installs the backend dependencies;
 3. sets up speech recognition: Whisper large-v3 if this machine runs it well
    (downloaded once, about 3 GB), otherwise transcription on the iPhone (this
-   needs an app build newer than 1791334823);
+   needs app build 1792492947 or newer);
 4. generates a local bearer token;
 5. installs and starts a user service where supported;
 6. configures the selected network path;
